@@ -204,3 +204,39 @@ Resposta esperada do verificador: <a href="/gabarito.json">gabarito.json</a>.</p
 </body>
 </html>
 """
+
+
+def pdf_documento(k):
+    """PDF de verdade, de uma página, montado à mão (sem biblioteca).
+
+    Um PDF é uma lista de objetos numerados e, no fim, uma tabela (xref) com a
+    posição em bytes de cada objeto; o leitor de PDF usa essa tabela para
+    achar as partes. Os títulos ficam sem acento porque a fonte padrão
+    Helvetica do PDF usa outra codificação.
+    """
+    titulo = ROTULOS[k % len(ROTULOS)]
+    sem_acento = titulo.translate(str.maketrans("áàâãéêíóôõúçÁÉÍÓÚÇ", "aaaaeeiooouCAEIOUC"))
+    linhas = [("F1", 22, 72, 740, "Parque Arvoredo"),
+              ("F1", 16, 72, 706, f"Documento {k:03d}: {sem_acento}"),
+              ("F2", 11, 72, 670, "Arquivo de exemplo do portal de teste do verificador de links."),
+              ("F2", 11, 72, 652, "Este link funciona: o servidor responde 200 OK.")]
+    conteudo = "".join(f"BT /{f} {t} Tf {x} {y} Td ({txt}) Tj ET\n" for f, t, x, y, txt in linhas).encode("latin-1")
+    objetos = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(conteudo) + conteudo + b"endstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    posicoes = []
+    for n, obj in enumerate(objetos, start=1):
+        posicoes.append(len(pdf))
+        pdf += b"%d 0 obj\n" % n + obj + b"\nendobj\n"
+    inicio_xref = len(pdf)
+    pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objetos) + 1)
+    pdf += b"".join(b"%010d 00000 n \n" % p for p in posicoes)
+    pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objetos) + 1, inicio_xref)
+    return bytes(pdf)

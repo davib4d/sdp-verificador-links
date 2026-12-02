@@ -122,8 +122,7 @@ def gerar(saida: Path, semente=SEMENTE):
             visual.pagina_html(i, links, rotulos, N_PAGINAS), encoding="utf-8")
 
     for k in range(N_ARQUIVOS):
-        (saida / "arquivos" / f"documento-{k:03d}.pdf").write_bytes(
-            b"%PDF-1.4\n% documento de teste\n%%EOF\n")
+        (saida / "arquivos" / f"documento-{k:03d}.pdf").write_bytes(visual.pdf_documento(k))
 
     urls = "\n".join(f"  <url><loc>{caminho_pagina(i)}</loc></url>" for i in range(N_PAGINAS))
     (saida / "sitemap.xml").write_text(
