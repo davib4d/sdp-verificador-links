@@ -27,70 +27,41 @@ usuário ──HTTP──▶ Application Load Balancer ──▶ entrada ×2 (us
 | `infra/` | Modelos do CloudFormation e o instalador que roda nas instâncias |
 | `scripts/` | Implantar, desligar, remover, escalar, status e logs |
 | `testes/` | Sistema inteiro rodando no computador, com a AWS simulada |
-| `docs/` | Guia de estudo para a arguição |
 
-## Preparar o computador (uma vez por máquina)
+## Requisitos
 
-Precisa de **Git, AWS CLI v2, Python 3.11+ e bash**.
+Bash, Git, Python 3.11+ e AWS CLI v2 (no Windows, dentro do WSL).
 
-- **Windows:** use o WSL (`wsl --install` no PowerShell como administrador e
-  reinicie). Tudo abaixo roda dentro do terminal do Ubuntu.
-  ```bash
-  sudo apt update && sudo apt install -y git python3 python3-pip python3-venv unzip curl
-  curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
-  unzip -q awscliv2.zip && sudo ./aws/install && rm -rf aws awscliv2.zip
-  ```
-- **Linux/macOS:** instale a AWS CLI v2 pelo site da AWS.
-
-Depois:
 ```bash
-git clone https://github.com/davib4d/sdp-verificador-links.git
-cd sdp-verificador-links
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r cliente/requirements.txt
 ```
 
-> Trocou de computador? Basta repetir esta seção. Nada importante fica salvo
-> só no computador: o código está no GitHub e o estado da infraestrutura está
-> nas stacks do CloudFormation. Os scripts descobrem tudo pelas saídas das
-> stacks.
+## Credenciais
 
-## Credenciais (a cada sessão do Learner Lab)
-
-1. No AWS Academy: **Start Lab** e espere a bolinha ficar verde.
-2. **AWS Details → AWS CLI: Show** e copie o bloco inteiro para
-   `~/.aws/credentials`. O bloco inclui o `aws_session_token`, que muda a cada sessão.
-3. (Opcional, para SSH) **Download PEM** e salve como `~/labsuser.pem`, com `chmod 400 ~/labsuser.pem`.
-
-Nenhuma credencial vai para o repositório. Nas instâncias, o acesso à AWS
-vem do papel `LabRole`, pelo perfil `LabInstanceProfile`.
+As credenciais da sessão do AWS Academy Learner Lab (AWS Details → AWS CLI)
+vão em `~/.aws/credentials`, fora do repositório. Nas instâncias, o acesso à
+AWS vem do papel `LabRole`, pelo perfil `LabInstanceProfile`.
 
 ## Implantar
 
 ```bash
-./scripts/implantar.sh      # cria ou atualiza tudo (~5 min na 1ª vez)
-./scripts/status.sh         # instâncias, zonas, saúde, fila
+./scripts/implantar.sh      # cria ou atualiza todos os recursos (região us-east-1)
+./scripts/status.sh         # instâncias e zonas, saúde no balanceador, fila
+./scripts/desligar.sh       # remove instâncias e balanceador; mantém os dados
+./scripts/remover.sh        # remove tudo
 ```
-
-O script imprime o endereço da API/painel e do portal de teste. Depois de
-criados, os trabalhadores levam 1 a 2 min para instalar o código.
-
-**Fim da sessão:** rode `./scripts/desligar.sh`. Ele remove as instâncias e o
-balanceador, que são o que gasta crédito, e mantém fila, tabelas e bucket.
-**Depois da apresentação:** rode `./scripts/remover.sh`, que apaga tudo.
 
 ## Enviar um pedido de teste
 
 ```bash
-python3 cliente/cliente.py enviar --acompanhar     # verifica o portal de teste
-python3 cliente/cliente.py relatorio <id> --conferir   # compara com o gabarito
-python3 cliente/cliente.py duplicado               # mesmo pedido 2x, mesma chave: 1 só verificação
+python3 cliente/cliente.py enviar --acompanhar        # verifica o portal de teste
+python3 cliente/cliente.py relatorio <id> --conferir  # compara com o gabarito
+python3 cliente/cliente.py duplicado                  # mesmo pedido 2x, mesma Idempotency-Key
 python3 cliente/cliente.py historico
 ```
 
-Ou abra o endereço da API no navegador: lá está o painel web.
-
-Com `curl`:
+O painel web fica no endereço do balanceador. Com `curl`:
 ```bash
 curl -X POST http://<balanceador>/verificacoes \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: teste-123' \
@@ -98,25 +69,17 @@ curl -X POST http://<balanceador>/verificacoes \
 curl http://<balanceador>/verificacoes/<id>
 ```
 
-## Medições para o documento
+## Medições
 
 ```bash
-./scripts/escalar.sh 1 && sleep 120 && python3 cliente/cliente.py medir   # 1 instância
-./scripts/escalar.sh 2 && sleep 150 && python3 cliente/cliente.py medir   # 2 instâncias
-python3 cliente/cliente.py falha --automatico                               # teste de falha
+./scripts/escalar.sh 1 && python3 cliente/cliente.py medir   # 1 instância de trabalho
+./scripts/escalar.sh 2 && python3 cliente/cliente.py medir   # 2 instâncias
+python3 cliente/cliente.py falha --automatico                # encerra a instância com lote em andamento e mede a recuperação
 ```
 
-O comando `falha` envia um pedido, espera 30 s, encerra pela AWS CLI a
-instância que está com um lote em andamento, acompanha o pedido até ele
-terminar na outra instância e imprime os horários e o tempo de recuperação.
-Sem `--automatico`, ele mostra qual instância encerrar e espera alguém
-encerrá-la pelo console.
-
-## Rodar tudo no computador, sem AWS
+## Execução local (AWS simulada)
 
 ```bash
 pip install -r testes/requirements.txt
-./testes/local.sh        # moto (DynamoDB/SQS/S3 simulados) + portal + entrada + 2 trabalhadores
+./testes/local.sh    # moto + portal :8099 + entrada :8080 + 2 trabalhadores
 ```
-O script mostra os comandos para enviar pedidos e simular a queda de um
-trabalhador.
