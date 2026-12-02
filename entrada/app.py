@@ -116,7 +116,9 @@ def visao(v):
         "paginas": v.get("total_paginas"),
         "links_testados": v.get("total_links", 0),
         "links_quebrados": v.get("links_quebrados", 0),
+        "total_lotes": total,
         "lotes_em_andamento": v.get("em_andamento", {}),
+        "lotes_feitos": v.get("lotes_feitos", {}),
         "lotes_por_instancia": v.get("concluidos_por", {}),
         "concluido_em": v.get("concluido_em"),
         "duracao_s": v.get("duracao_s"),
@@ -161,7 +163,7 @@ def criar_verificacao():
             {"Put": {"TableName": TABELA_VERIFICACOES,
                      "Item": {"id": vid, "url": url, "host": partes.netloc, "status": "NA_FILA",
                               "criado_em": criado, "atualizado_em": criado,
-                              "em_andamento": {}, "concluidos_por": {}},
+                              "em_andamento": {}, "concluidos_por": {}, "lotes_feitos": {}},
                      "ConditionExpression": "attribute_not_exists(id)"}},
         ])
     except ClientError as e:

@@ -262,10 +262,10 @@ def concluir_lote(vid, n, chave, total_links, n_quebrados, duracao_ms):
             "Key": {"id": vid},
             "UpdateExpression": "ADD lotes_concluidos :um, total_links :tl, links_quebrados :q "
                                 "SET concluidos_por.#inst = if_not_exists(concluidos_por.#inst, :zero) + :um, "
-                                "atualizado_em = :t REMOVE em_andamento.#lote",
+                                "lotes_feitos.#lote = :i, atualizado_em = :t REMOVE em_andamento.#lote",
             "ExpressionAttributeNames": {"#inst": INSTANCIA, "#lote": str(n)},
             "ExpressionAttributeValues": {":um": 1, ":zero": 0, ":tl": total_links,
-                                          ":q": n_quebrados, ":t": agora()}}},
+                                          ":q": n_quebrados, ":t": agora(), ":i": INSTANCIA}}},
     ]
     for tentativa in range(5):
         try:

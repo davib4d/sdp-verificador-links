@@ -83,7 +83,10 @@ na fila.
 ### `entrada/static/painel.html`: painel web
 Mesmas regras do cliente: prazo de 3 s (`AbortController`), 4 tentativas e
 uma chave por pedido. O botão "Repetir o mesmo pedido" reenvia **com a mesma
-chave**, para demonstrar a idempotência.
+chave**, para demonstrar a idempotência. O **mapa de lotes** mostra um bloco
+por lote: tracejado (na fila), contorno âmbar (em processamento, com a
+instância), ou preenchido com a cor da zona que o concluiu. Um lote que voltou
+para a fila depois de uma falha aparece com o selo "2ª entrega".
 
 ### `trabalhador/trabalhador.py`: serviço de trabalho
 - **Responsabilidade:** o processamento demorado. É dono da tabela `lotes` e
@@ -109,7 +112,8 @@ chave**, para demonstrar a idempotência.
   página por thread.
 - `concluir_lote`: transação com duas escritas: (1) lote PENDENTE→CONCLUIDO,
   com a condição `status = PENDENTE`; (2) soma `lotes_concluidos`,
-  `total_links` e `links_quebrados` na verificação. **Ou as duas acontecem,
+  `total_links` e `links_quebrados` na verificação e anota em `lotes_feitos`
+  qual instância concluiu o lote (é o que pinta o mapa de lotes do painel). **Ou as duas acontecem,
   ou nenhuma.** Se outra instância já concluiu o lote, a condição falha e
   nada é somado. É isso que garante "sem duplicação". Se a falha for um
   conflito com outra transação (duas instâncias terminando lotes ao mesmo
@@ -146,6 +150,13 @@ chave**, para demonstrar a idempotência.
   tempo não depender da sorte. Gera `gabarito.json`.
 - `servidor.py`: servidor HTTP da biblioteca padrão, com uma thread por
   requisição. Rotas `/lento`, `/erro` e `/ir/` simulam problemas.
+- `visual.py`: aparência do portal "Arvoredo", um parque fictício. Cada página
+  é uma parada de trilha, com os 20 links saindo como folhas de um tronco. A
+  página inicial tem o mapa das 100 paradas e um botão para a primeira. Dois
+  cuidados mantêm a contagem exata de 2.000 links: o CSS fica dentro da página
+  (`<style>`, não `<link href>`) e os botões de anterior/próxima usam
+  `<button data-ir>` com JavaScript, não `<a href>`. Os nomes dos links saem de
+  uma semente separada, então os endereços e o gabarito não mudam.
 
 ### `cliente/cliente.py`: o chamador na demonstração
 `enviar`, `duplicado` (prova da idempotência), `status`, `relatorio

@@ -13,6 +13,8 @@ import json
 import random
 from pathlib import Path
 
+import visual
+
 N_PAGINAS = 100
 LINKS_POR_PAGINA = 20
 N_ARQUIVOS = 50
@@ -93,31 +95,15 @@ def distribuir_categorias(rng):
     return vagas
 
 
-def html_pagina(i, links):
-    itens = "\n".join(
-        f'      <li><a href="{href}">Link {k + 1:02d} da página {i:03d}</a></li>'
-        for k, href in enumerate(links)
-    )
-    return f"""<!DOCTYPE html>
-<html lang="pt-BR">
-<head><meta charset="utf-8"><title>Portal de Teste - Página {i:03d}</title></head>
-<body>
-  <h1>Portal de Teste - Página {i:03d}</h1>
-  <p>Página gerada para o teste do verificador de links.</p>
-  <ul>
-{itens}
-  </ul>
-</body>
-</html>
-"""
-
-
 def gerar(saida: Path, semente=SEMENTE):
     rng = random.Random(semente)
     (saida / "paginas").mkdir(parents=True, exist_ok=True)
     (saida / "arquivos").mkdir(parents=True, exist_ok=True)
 
     vagas = distribuir_categorias(rng)
+    # Semente separada para os nomes dos links: muda só a aparência, nunca os
+    # endereços (que continuam saindo de `rng`, então o gabarito não muda).
+    rng_rotulos = random.Random(semente + 1)
     quebrados = []
     indice = 0
     for i, categorias in enumerate(vagas):
@@ -131,7 +117,9 @@ def gerar(saida: Path, semente=SEMENTE):
             if QUEBRADA[cat]:
                 quebrados.append({"pagina": caminho_pagina(i), "link": href, "categoria": cat})
             indice += 1
-        (saida / caminho_pagina(i).lstrip("/")).write_text(html_pagina(i, links), encoding="utf-8")
+        rotulos = rng_rotulos.sample(visual.ROTULOS, LINKS_POR_PAGINA)
+        (saida / caminho_pagina(i).lstrip("/")).write_text(
+            visual.pagina_html(i, links, rotulos, N_PAGINAS), encoding="utf-8")
 
     for k in range(N_ARQUIVOS):
         (saida / "arquivos" / f"documento-{k:03d}.pdf").write_bytes(
@@ -144,12 +132,7 @@ def gerar(saida: Path, semente=SEMENTE):
         f"{urls}\n</urlset>\n", encoding="utf-8")
 
     (saida / "index.html").write_text(
-        "<!DOCTYPE html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
-        "<title>Portal de Teste</title></head><body><h1>Portal de Teste</h1>"
-        f"<p>{N_PAGINAS} páginas, {indice} links, {len(quebrados)} quebrados.</p>"
-        "<p>Lista de páginas: <a href=\"/sitemap.xml\">sitemap.xml</a> · "
-        "Resposta esperada: <a href=\"/gabarito.json\">gabarito.json</a></p>"
-        "</body></html>\n", encoding="utf-8")
+        visual.inicio_html(N_PAGINAS, indice, len(quebrados)), encoding="utf-8")
 
     por_categoria = {}
     for q in quebrados:
