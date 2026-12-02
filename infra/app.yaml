@@ -1,0 +1,299 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Verificador de links - stack APP: balanceador, instâncias da entrada e do
+  trabalho (grupos de Auto Scaling em duas zonas) e o portal de teste.
+  Pode ser removida no fim de cada sessão (desligar.sh) e recriada depois.
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: sdp-links
+  StackBase:
+    Type: String
+    Default: sdp-links-base
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 (o script de implantação descobre a mais recente)
+  TipoInstancia:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.nano, t3.micro, t3.small]
+  IpEquipe:
+    Type: String
+    Description: Endereço da equipe (x.x.x.x/32) liberado para SSH e para ver o portal
+    AllowedPattern: '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2}$'
+  NomeChave:
+    Type: String
+    Default: ""
+    Description: Par de chaves para SSH (no Learner Lab, vockey). Vazio = sem SSH.
+  PacoteCodigo:
+    Type: String
+    Description: Chave no S3 do pacote com o código (enviado pelo implantar.sh)
+  PacotePortal:
+    Type: String
+    Description: Chave no S3 do pacote do portal de teste
+  InstanciasEntrada:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 4
+  InstanciasTrabalho:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 4
+  Threads:
+    Type: Number
+    Default: 10
+  TamanhoLote:
+    Type: Number
+    Default: 10
+
+Conditions:
+  TemChave: !Not [!Equals [!Ref NomeChave, ""]]
+
+Resources:
+  # ------------------------------------------------------- grupos de segurança
+  SgBalanceador:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Balanceador - HTTP aberto aos usuarios
+      VpcId: { "Fn::ImportValue": !Sub "${StackBase}-VpcId" }
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+
+  SgEntrada:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Entrada - porta 8080 so do balanceador; SSH so da equipe
+      VpcId: { "Fn::ImportValue": !Sub "${StackBase}-VpcId" }
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref SgBalanceador }
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref IpEquipe }
+
+  SgTrabalho:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Trabalho - nenhuma entrada alem do SSH da equipe (so consome a fila)
+      VpcId: { "Fn::ImportValue": !Sub "${StackBase}-VpcId" }
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref IpEquipe }
+
+  SgPortal:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Portal de teste - HTTP dos trabalhadores e da equipe
+      VpcId: { "Fn::ImportValue": !Sub "${StackBase}-VpcId" }
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, SourceSecurityGroupId: !Ref SgTrabalho }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: !Ref IpEquipe }
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref IpEquipe }
+
+  # ------------------------------------------------------------ balanceador
+  Balanceador:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets:
+        - { "Fn::ImportValue": !Sub "${StackBase}-SubredeA" }
+        - { "Fn::ImportValue": !Sub "${StackBase}-SubredeB" }
+      SecurityGroups: [!Ref SgBalanceador]
+
+  GrupoAlvoEntrada:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: { "Fn::ImportValue": !Sub "${StackBase}-VpcId" }
+      Protocol: HTTP
+      Port: 8080
+      TargetType: instance
+      HealthCheckPath: /saude              # responde 200 se o processo está de pé
+      HealthCheckIntervalSeconds: 10
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2           # 2 falhas seguidas (~20 s): sai do grupo
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: "10" }
+
+  Ouvinte:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Balanceador
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - { Type: forward, TargetGroupArn: !Ref GrupoAlvoEntrada }
+
+  # ------------------------------------------------------- serviço de entrada
+  ModeloEntrada:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref TipoInstancia
+        IamInstanceProfile: { Name: LabInstanceProfile }   # credenciais pelo LabRole
+        SecurityGroupIds: [!Ref SgEntrada]
+        KeyName: !If [TemChave, !Ref NomeChave, !Ref "AWS::NoValue"]
+        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - { Key: Name, Value: !Sub "${Projeto}-entrada" }
+              - { Key: Papel, Value: entrada }
+              - { Key: Projeto, Value: !Ref Projeto }
+        UserData:
+          Fn::Base64:
+            Fn::Sub:
+              - |
+                #!/bin/bash
+                exec > /var/log/sdp-instalacao.log 2>&1
+                set -euxo pipefail
+                cat > /etc/sdp-links.env <<'EOF'
+                AWS_REGION=${AWS::Region}
+                AWS_DEFAULT_REGION=${AWS::Region}
+                URL_FILA=${UrlFila}
+                BUCKET=${Bucket}
+                TABELA_VERIFICACOES=${TabVerificacoes}
+                TABELA_IDEMPOTENCIA=${TabIdempotencia}
+                PORTAL_PADRAO=http://${Portal.PrivateDnsName}/
+                EOF
+                mkdir -p /opt/sdp-links && cd /opt/sdp-links
+                for i in $(seq 1 30); do aws s3 cp s3://${Bucket}/${PacoteCodigo} codigo.tar.gz && break || sleep 5; done
+                tar xzf codigo.tar.gz
+                bash infra/instalar.sh entrada
+              - UrlFila: { "Fn::ImportValue": !Sub "${StackBase}-UrlFila" }
+                Bucket: { "Fn::ImportValue": !Sub "${StackBase}-Bucket" }
+                TabVerificacoes: { "Fn::ImportValue": !Sub "${StackBase}-TabelaVerificacoes" }
+                TabIdempotencia: { "Fn::ImportValue": !Sub "${StackBase}-TabelaIdempotencia" }
+
+  GrupoEntrada:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    UpdatePolicy:
+      AutoScalingRollingUpdate:       # código novo: troca uma instância por vez
+        MinInstancesInService: 1
+        MaxBatchSize: 1
+        PauseTime: PT3M
+    Properties:
+      VPCZoneIdentifier:              # duas zonas: o grupo espalha as instâncias
+        - { "Fn::ImportValue": !Sub "${StackBase}-SubredeA" }
+        - { "Fn::ImportValue": !Sub "${StackBase}-SubredeB" }
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ModeloEntrada
+        Version: !GetAtt ModeloEntrada.LatestVersionNumber
+      MinSize: !Ref InstanciasEntrada
+      DesiredCapacity: !Ref InstanciasEntrada
+      MaxSize: 4
+      TargetGroupARNs: [!Ref GrupoAlvoEntrada]
+      HealthCheckType: ELB            # instância que falha no /saude é substituída
+      HealthCheckGracePeriod: 300
+
+  # ------------------------------------------------------ serviço de trabalho
+  ModeloTrabalho:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref TipoInstancia
+        IamInstanceProfile: { Name: LabInstanceProfile }
+        SecurityGroupIds: [!Ref SgTrabalho]
+        KeyName: !If [TemChave, !Ref NomeChave, !Ref "AWS::NoValue"]
+        MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - { Key: Name, Value: !Sub "${Projeto}-trabalho" }
+              - { Key: Papel, Value: trabalho }
+              - { Key: Projeto, Value: !Ref Projeto }
+        UserData:
+          Fn::Base64:
+            Fn::Sub:
+              - |
+                #!/bin/bash
+                exec > /var/log/sdp-instalacao.log 2>&1
+                set -euxo pipefail
+                cat > /etc/sdp-links.env <<'EOF'
+                AWS_REGION=${AWS::Region}
+                AWS_DEFAULT_REGION=${AWS::Region}
+                URL_FILA=${UrlFila}
+                BUCKET=${Bucket}
+                TABELA_VERIFICACOES=${TabVerificacoes}
+                TABELA_LOTES=${TabLotes}
+                THREADS=${Threads}
+                TAMANHO_LOTE=${TamanhoLote}
+                EOF
+                mkdir -p /opt/sdp-links && cd /opt/sdp-links
+                for i in $(seq 1 30); do aws s3 cp s3://${Bucket}/${PacoteCodigo} codigo.tar.gz && break || sleep 5; done
+                tar xzf codigo.tar.gz
+                bash infra/instalar.sh trabalhador
+              - UrlFila: { "Fn::ImportValue": !Sub "${StackBase}-UrlFila" }
+                Bucket: { "Fn::ImportValue": !Sub "${StackBase}-Bucket" }
+                TabVerificacoes: { "Fn::ImportValue": !Sub "${StackBase}-TabelaVerificacoes" }
+                TabLotes: { "Fn::ImportValue": !Sub "${StackBase}-TabelaLotes" }
+
+  GrupoTrabalho:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MinInstancesInService: 1
+        MaxBatchSize: 1
+        PauseTime: PT2M
+    Properties:
+      VPCZoneIdentifier:
+        - { "Fn::ImportValue": !Sub "${StackBase}-SubredeA" }
+        - { "Fn::ImportValue": !Sub "${StackBase}-SubredeB" }
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ModeloTrabalho
+        Version: !GetAtt ModeloTrabalho.LatestVersionNumber
+      MinSize: !Ref InstanciasTrabalho
+      DesiredCapacity: !Ref InstanciasTrabalho
+      MaxSize: 4
+      HealthCheckType: EC2
+      HealthCheckGracePeriod: 300
+
+  # ------------------------------------------------------------ portal de teste
+  # Não faz parte do sistema: é o "site" que o sistema verifica. Fica numa
+  # instância própria para os trabalhadores o acessarem pela rede.
+  Portal:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref TipoInstancia
+      SubnetId: { "Fn::ImportValue": !Sub "${StackBase}-SubredeA" }
+      IamInstanceProfile: LabInstanceProfile
+      SecurityGroupIds: [!Ref SgPortal]
+      KeyName: !If [TemChave, !Ref NomeChave, !Ref "AWS::NoValue"]
+      MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+      Tags:
+        - { Key: Name, Value: !Sub "${Projeto}-portal-teste" }
+        - { Key: Papel, Value: portal }
+        - { Key: Projeto, Value: !Ref Projeto }
+      UserData:
+        Fn::Base64:
+          Fn::Sub:
+            - |
+              #!/bin/bash
+              exec > /var/log/sdp-instalacao.log 2>&1
+              set -euxo pipefail
+              touch /etc/sdp-links.env
+              mkdir -p /opt/sdp-links && cd /opt/sdp-links
+              for i in $(seq 1 30); do aws s3 cp s3://${Bucket}/${PacotePortal} codigo.tar.gz && break || sleep 5; done
+              tar xzf codigo.tar.gz
+              bash infra/instalar.sh portal
+            - Bucket: { "Fn::ImportValue": !Sub "${StackBase}-Bucket" }
+
+Outputs:
+  UrlApi:
+    Description: Endereço do balanceador (API e painel)
+    Value: !Sub "http://${Balanceador.DNSName}"
+  UrlPortalInterna:
+    Description: Endereço do portal de teste visto pelos trabalhadores (use este nos pedidos)
+    Value: !Sub "http://${Portal.PrivateDnsName}/"
+  UrlPortalPublica:
+    Description: Endereço do portal de teste para abrir no navegador (só do IP da equipe)
+    Value: !Sub "http://${Portal.PublicIp}/"
+  GrupoEntrada:
+    Value: !Ref GrupoEntrada
+  GrupoTrabalho:
+    Value: !Ref GrupoTrabalho
+  GrupoAlvoEntrada:
+    Value: !Ref GrupoAlvoEntrada

@@ -1,0 +1,6 @@
+# Força final de linha LF em todos os arquivos de texto, inclusive no
+# Windows. Sem isso, o Git no Windows converte para CRLF e os scripts .sh
+# quebram com "$'\r': command not found" (no bash e no user data da EC2).
+* text=auto eol=lf
+*.png binary
+*.pdf binary

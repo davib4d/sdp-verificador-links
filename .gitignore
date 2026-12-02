@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+testes/.local/
+site/
+*.pem
+.env
+.aws/
+credentials

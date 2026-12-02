@@ -1,0 +1,189 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Verificador de links - stack BASE: rede, fila, tabelas e bucket.
+  Esses recursos guardam os dados e custam quase nada parados; ficam no ar
+  entre as sessões do Learner Lab. A stack APP (instâncias e balanceador)
+  é a que se remove fora do horário.
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: sdp-links
+  ZonaA:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Default: us-east-1a
+  ZonaB:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Default: us-east-1b
+
+Resources:
+  # ------------------------------------------------------------------ rede
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub "${Projeto}-vpc" }]
+
+  GatewayInternet:
+    Type: AWS::EC2::InternetGateway
+  LigacaoGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref GatewayInternet }
+
+  # Uma sub-rede em cada zona: as cópias de cada serviço ficam separadas
+  SubredeA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZonaA
+      CidrBlock: 10.20.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${Projeto}-a" }]
+  SubredeB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZonaB
+      CidrBlock: 10.20.2.0/24
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${Projeto}-b" }]
+
+  TabelaRotas:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  RotaInternet:
+    Type: AWS::EC2::Route
+    DependsOn: LigacaoGateway
+    Properties:
+      RouteTableId: !Ref TabelaRotas
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref GatewayInternet
+  AssociacaoA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref SubredeA, RouteTableId: !Ref TabelaRotas }
+  AssociacaoB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref SubredeB, RouteTableId: !Ref TabelaRotas }
+
+  # Endpoints de VPC (gratuitos): o tráfego para o S3 e o DynamoDB não sai
+  # para a internet
+  EndpointS3:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      RouteTableIds: [!Ref TabelaRotas]
+  EndpointDynamoDB:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      RouteTableIds: [!Ref TabelaRotas]
+
+  # ------------------------------------------------------------------ fila
+  FilaMortas:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Projeto}-mortas"
+      MessageRetentionPeriod: 1209600          # 14 dias para investigar
+
+  FilaPedidos:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Projeto}-pedidos"
+      VisibilityTimeout: 45                    # renovado pelo heartbeat a cada 15 s
+      ReceiveMessageWaitTimeSeconds: 20        # long polling
+      MessageRetentionPeriod: 86400
+      RedrivePolicy:                           # 5 falhas seguidas -> fila de mortas
+        deadLetterTargetArn: !GetAtt FilaMortas.Arn
+        maxReceiveCount: 5
+
+  # --------------------------------------------------------------- tabelas
+  # DynamoDB guarda 3 cópias em 3 zonas, automaticamente.
+  TabelaVerificacoes:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Projeto}-verificacoes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: id, AttributeType: S }
+        - { AttributeName: host, AttributeType: S }
+        - { AttributeName: criado_em, AttributeType: S }
+      KeySchema:
+        - { AttributeName: id, KeyType: HASH }
+      GlobalSecondaryIndexes:                  # histórico por portal (leitura eventual)
+        - IndexName: por-host
+          KeySchema:
+            - { AttributeName: host, KeyType: HASH }
+            - { AttributeName: criado_em, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  TabelaIdempotencia:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Projeto}-idempotencia"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: chave, AttributeType: S }
+      KeySchema:
+        - { AttributeName: chave, KeyType: HASH }
+      TimeToLiveSpecification:                 # chaves somem sozinhas depois de 24 h
+        AttributeName: expira_em
+        Enabled: true
+
+  TabelaLotes:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${Projeto}-lotes"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: verificacao_id, AttributeType: S }
+        - { AttributeName: lote, AttributeType: N }
+      KeySchema:
+        - { AttributeName: verificacao_id, KeyType: HASH }
+        - { AttributeName: lote, KeyType: RANGE }
+
+  # ---------------------------------------------------------------- bucket
+  # Resultados dos lotes, relatórios e o pacote de código das instâncias.
+  # S3 guarda cópias em pelo menos 3 zonas, automaticamente.
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+Outputs:
+  VpcId:
+    Value: !Ref Vpc
+    Export: { Name: !Sub "${AWS::StackName}-VpcId" }
+  SubredeA:
+    Value: !Ref SubredeA
+    Export: { Name: !Sub "${AWS::StackName}-SubredeA" }
+  SubredeB:
+    Value: !Ref SubredeB
+    Export: { Name: !Sub "${AWS::StackName}-SubredeB" }
+  UrlFila:
+    Value: !Ref FilaPedidos
+    Export: { Name: !Sub "${AWS::StackName}-UrlFila" }
+  UrlFilaMortas:
+    Value: !Ref FilaMortas
+  Bucket:
+    Value: !Ref Bucket
+    Export: { Name: !Sub "${AWS::StackName}-Bucket" }
+  TabelaVerificacoes:
+    Value: !Ref TabelaVerificacoes
+    Export: { Name: !Sub "${AWS::StackName}-TabelaVerificacoes" }
+  TabelaIdempotencia:
+    Value: !Ref TabelaIdempotencia
+    Export: { Name: !Sub "${AWS::StackName}-TabelaIdempotencia" }
+  TabelaLotes:
+    Value: !Ref TabelaLotes
+    Export: { Name: !Sub "${AWS::StackName}-TabelaLotes" }
