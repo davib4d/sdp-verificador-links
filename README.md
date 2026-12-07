@@ -28,6 +28,12 @@ usuário ──HTTP──▶ Application Load Balancer ──▶ entrada ×2 (us
 | `scripts/` | Implantar, desligar, remover, escalar, status e logs |
 | `testes/` | Sistema inteiro rodando no computador, com a AWS simulada |
 
+## Entrega
+
+- **Documento de arquitetura:** PDF enviado no Google Classroom.
+- **Estimativa de custo:** [Verificador de Links - SDP 2026.2](https://calculator.aws/#/estimate?id=a87d2ef7fb317c2ef6a0de09008cabd87d2feb49), US$ 85,22 por mês em us-east-1.
+- **Resultado na AWS:** 2.000 links e 540 quebrados, igual ao gabarito, em 78,7 s com 2 instâncias de trabalho.
+
 ## Requisitos
 
 Bash, Git, Python 3.11+ e AWS CLI v2 (no Windows, dentro do WSL).
